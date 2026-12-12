@@ -134,61 +134,211 @@ public final class CobolStandaloneRunner {
 
     private boolean executarParagrafo(CobolParagraph par) {
         for (CobolStatement stmt : par.statements()) {
-            switch (stmt) {
-                case CobolStatement.Move(String src, String dst) -> {
-                    Object val = avaliarValor(src);
-                    storage.put(dst.toUpperCase(), val);
+            boolean end = executarStatement(stmt);
+            if (end) return true;
+        }
+        return false;
+    }
+
+    private boolean executarStatement(CobolStatement stmt) {
+        switch (stmt) {
+            case CobolStatement.Move(String src, String dst) -> {
+                Object val = avaliarValor(src);
+                storage.put(dst.toUpperCase(), val);
+            }
+            case CobolStatement.Compute(String target, String expr) -> {
+                BigDecimal res = avaliarExpressaoAritmetica(expr);
+                storage.put(target.toUpperCase(), res);
+            }
+            case CobolStatement.Add(String src, String dst, String giving) -> {
+                BigDecimal vSrc = paraBigDecimal(avaliarValor(src));
+                BigDecimal vDst = paraBigDecimal(storage.getOrDefault(dst.toUpperCase(), BigDecimal.ZERO));
+                BigDecimal soma = vDst.add(vSrc);
+                String target = giving != null ? giving.toUpperCase() : dst.toUpperCase();
+                storage.put(target, soma);
+            }
+            case CobolStatement.Subtract(String src, String dst, String giving) -> {
+                BigDecimal vSrc = paraBigDecimal(avaliarValor(src));
+                BigDecimal vDst = paraBigDecimal(storage.getOrDefault(dst.toUpperCase(), BigDecimal.ZERO));
+                BigDecimal sub = vDst.subtract(vSrc);
+                String target = giving != null ? giving.toUpperCase() : dst.toUpperCase();
+                storage.put(target, sub);
+            }
+            case CobolStatement.Multiply(String factor, String targetField, String giving) -> {
+                BigDecimal vFactor = paraBigDecimal(avaliarValor(factor));
+                BigDecimal vTarget = paraBigDecimal(storage.getOrDefault(targetField.toUpperCase(), BigDecimal.ZERO));
+                BigDecimal prod = vTarget.multiply(vFactor);
+                String target = giving != null ? giving.toUpperCase() : targetField.toUpperCase();
+                storage.put(target, prod);
+            }
+            case CobolStatement.Divide(String dividendOrDivisor, String other, boolean intoForm, String giving, String remainder) -> {
+                BigDecimal vA = paraBigDecimal(avaliarValor(dividendOrDivisor));
+                BigDecimal vB = paraBigDecimal(avaliarValor(other));
+                BigDecimal dividend = intoForm ? vB : vA;
+                BigDecimal divisor = intoForm ? vA : vB;
+                BigDecimal quotient = divisor.compareTo(BigDecimal.ZERO) == 0
+                        ? BigDecimal.ZERO
+                        : dividend.divide(divisor, 8, RoundingMode.HALF_UP).stripTrailingZeros();
+                String target = giving != null ? giving.toUpperCase() : other.toUpperCase();
+                storage.put(target, quotient);
+                if (remainder != null && !remainder.isBlank()) {
+                    BigDecimal rem = divisor.compareTo(BigDecimal.ZERO) == 0
+                            ? BigDecimal.ZERO
+                            : dividend.remainder(divisor);
+                    storage.put(remainder.toUpperCase(), rem);
                 }
-                case CobolStatement.Compute(String target, String expr) -> {
-                    BigDecimal res = avaliarExpressaoAritmetica(expr);
-                    storage.put(target.toUpperCase(), res);
-                }
-                case CobolStatement.Add(String src, String dst, String giving) -> {
-                    BigDecimal vSrc = paraBigDecimal(avaliarValor(src));
-                    BigDecimal vDst = paraBigDecimal(storage.getOrDefault(dst.toUpperCase(), BigDecimal.ZERO));
-                    BigDecimal soma = vDst.add(vSrc);
-                    String target = giving != null ? giving.toUpperCase() : dst.toUpperCase();
-                    storage.put(target, soma);
-                }
-                case CobolStatement.Subtract(String src, String dst, String giving) -> {
-                    BigDecimal vSrc = paraBigDecimal(avaliarValor(src));
-                    BigDecimal vDst = paraBigDecimal(storage.getOrDefault(dst.toUpperCase(), BigDecimal.ZERO));
-                    BigDecimal sub = vDst.subtract(vSrc);
-                    String target = giving != null ? giving.toUpperCase() : dst.toUpperCase();
-                    storage.put(target, sub);
-                }
-                case CobolStatement.Display(List<String> items) -> {
-                    if (items.size() == 1 && screenItems.containsKey(items.get(0).toUpperCase())) {
-                        renderizarItemTela(screenItems.get(items.get(0).toUpperCase()));
-                    } else {
-                        StringBuilder line = new StringBuilder();
-                        for (int i = 0; i < items.size(); i++) {
-                            String it = items.get(i);
-                            String valor;
-                            if ((it.startsWith("\"") && it.endsWith("\"")) || (it.startsWith("'") && it.endsWith("'"))) {
-                                valor = it.substring(1, it.length() - 1);
-                            } else if (storage.containsKey(it.toUpperCase())) {
-                                valor = String.valueOf(storage.get(it.toUpperCase()));
-                            } else {
-                                valor = it;
+            }
+            case CobolStatement.Evaluate eval -> {
+                String subj = eval.subject() != null ? String.valueOf(avaliarValor(eval.subject())) : "";
+                boolean matched = false;
+                if (eval.whenBranches() != null) {
+                    for (CobolStatement.WhenBranch wb : eval.whenBranches()) {
+                        String cond = wb.condition() != null ? String.valueOf(avaliarValor(wb.condition())) : "";
+                        if (!matched && subj.equals(cond)) {
+                            matched = true;
+                            if (wb.statements() != null) {
+                                for (CobolStatement inner : wb.statements()) {
+                                    boolean end = executarStatement(inner);
+                                    if (end) return true;
+                                }
                             }
-                            if (!line.isEmpty() && !line.toString().endsWith(" ") && !valor.startsWith(" ")) {
-                                line.append(" ");
-                            }
-                            line.append(valor);
                         }
-                        outputLogs.add(line.toString().trim());
                     }
                 }
-                case CobolStatement.Goback() -> {
-                    return true; // Encerra execução (GOBACK / STOP RUN)
+                if (!matched && eval.otherBranch() != null) {
+                    for (CobolStatement inner : eval.otherBranch()) {
+                        boolean end = executarStatement(inner);
+                        if (end) return true;
+                    }
                 }
-                default -> {}
+            }
+            case CobolStatement.PerformVarying pv -> {
+                if (pv.variable() != null && !pv.variable().isBlank()) {
+                    storage.put(pv.variable().toUpperCase(), paraBigDecimal(avaliarValor(pv.fromValue())));
+                }
+                int guard = 0;
+                while (guard++ < 100000) {
+                    if (pv.untilCondition() != null && !pv.untilCondition().isBlank() && avaliarCondicaoSimples(pv.untilCondition())) {
+                        break;
+                    }
+                    boolean end = executarParagraphPorNome(pv.targetParagraph());
+                    if (end) return true;
+                    if (pv.variable() != null && !pv.variable().isBlank()) {
+                        BigDecimal cur = paraBigDecimal(storage.getOrDefault(pv.variable().toUpperCase(), BigDecimal.ZERO));
+                        BigDecimal by = paraBigDecimal(avaliarValor(pv.byValue() != null ? pv.byValue() : "1"));
+                        storage.put(pv.variable().toUpperCase(), cur.add(by));
+                    } else {
+                        break;
+                    }
+                }
+            }
+            case CobolStatement.Display(List<String> items) -> {
+                if (items.size() == 1 && screenItems.containsKey(items.get(0).toUpperCase())) {
+                    renderizarItemTela(screenItems.get(items.get(0).toUpperCase()));
+                } else {
+                    StringBuilder line = new StringBuilder();
+                    for (int i = 0; i < items.size(); i++) {
+                        String it = items.get(i);
+                        String valor;
+                        if ((it.startsWith("\"") && it.endsWith("\"")) || (it.startsWith("'") && it.endsWith("'"))) {
+                            valor = it.substring(1, it.length() - 1);
+                        } else if (storage.containsKey(it.toUpperCase())) {
+                            valor = String.valueOf(storage.get(it.toUpperCase()));
+                        } else {
+                            valor = it;
+                        }
+                        if (!line.isEmpty() && !line.toString().endsWith(" ") && !valor.startsWith(" ")) {
+                            line.append(" ");
+                        }
+                        line.append(valor);
+                    }
+                    outputLogs.add(line.toString().trim());
+                }
+            }
+            case CobolStatement.Goback() -> {
+                return true; // Encerra execu��o (GOBACK / STOP RUN)
+            }
+            case CobolStatement.IfStatement ifs -> {
+                if (ifs.condition() != null && avaliarCondicaoSimples(ifs.condition())) {
+                    if (ifs.thenBranch() != null) {
+                        for (CobolStatement inner : ifs.thenBranch()) {
+                            boolean end = executarStatement(inner);
+                            if (end) return true;
+                        }
+                    }
+                } else if (ifs.elseBranch() != null) {
+                    for (CobolStatement inner : ifs.elseBranch()) {
+                        boolean end = executarStatement(inner);
+                        if (end) return true;
+                    }
+                }
+            }
+            case CobolStatement.Perform perf -> {
+                if (perf.times() != null && perf.times() > 0) {
+                    for (int i = 0; i < perf.times(); i++) {
+                        boolean end = executarParagraphPorNome(perf.targetParagraph());
+                        if (end) return true;
+                    }
+                } else if (perf.untilCondition() != null && !perf.untilCondition().isBlank()) {
+                    int guard = 0;
+                    while (guard++ < 100000 && !avaliarCondicaoSimples(perf.untilCondition())) {
+                        boolean end = executarParagraphPorNome(perf.targetParagraph());
+                        if (end) return true;
+                    }
+                } else {
+                    boolean end = executarParagraphPorNome(perf.targetParagraph());
+                    if (end) return true;
+                }
+            }
+            case CobolStatement.Call call -> {
+                outputLogs.add("CALL " + call.programName() + " (nao suportado no runner standalone)");
             }
         }
         return false;
     }
 
+    private boolean executarParagraphPorNome(String name) {
+        if (name == null) return false;
+        for (CobolParagraph p : program.paragraphs()) {
+            if (p.name().equalsIgnoreCase(name)) {
+                return executarParagrafo(p);
+            }
+        }
+        return false;
+    }
+
+    private boolean avaliarCondicaoSimples(String cond) {
+        if (cond == null || cond.isBlank()) return false;
+        String c = cond.trim();
+        String[] ops = {"NOT =", ">=", "<=", "=", ">", "<"};
+        for (String op : ops) {
+            int idx = c.toUpperCase().indexOf(op);
+            if (idx > 0 && idx + op.length() < c.length()) {
+                String left = c.substring(0, idx).trim();
+                String right = c.substring(idx + op.length()).trim();
+                Object lv = avaliarValor(left);
+                Object rv = avaliarValor(right);
+                int cmp;
+                if (lv instanceof BigDecimal || rv instanceof BigDecimal) {
+                    cmp = paraBigDecimal(lv).compareTo(paraBigDecimal(rv));
+                } else {
+                    cmp = String.valueOf(lv).compareTo(String.valueOf(rv));
+                }
+                return switch (op) {
+                    case "=" -> cmp == 0;
+                    case "NOT =" -> cmp != 0;
+                    case ">" -> cmp > 0;
+                    case "<" -> cmp < 0;
+                    case ">=" -> cmp >= 0;
+                    case "<=" -> cmp <= 0;
+                    default -> false;
+                };
+            }
+        }
+        Object v = avaliarValor(c);
+        if (v instanceof BigDecimal bd) return bd.compareTo(BigDecimal.ZERO) != 0;
+        return Boolean.parseBoolean(String.valueOf(v));
+    }
     private void renderizarItemTela(CobolScreenItem screen) {
         if (screen.blankScreen()) {
             outputLogs.add("\033[2J\033[H");

@@ -5,6 +5,7 @@ bin/
 target/
 *.class
 *.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.log
 .DS_Store
 .idea/
